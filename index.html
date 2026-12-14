@@ -1,15 +1,19 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>My First GitHub Game</title>
-  <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tower Dungeon Escape</title>
+  <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div id="ui">Score: <span id="score">0</span></div>
-  <canvas id="gameCanvas" width="400" height="600"></canvas>
-  <p id="instructions">Use Left / Right Arrow Keys (or A / D) to Dodge!</p>
+  <div id="game-wrapper">
+    <canvas id="gameCanvas" width="960" height="540"></canvas>
+    <div id="hud">
+      <span id="status-text">Observe the guards' patrol...</span>
+      <button id="reset-btn">Restart</button>
+    </div>
+  </div>
   <script src="game.js"></script>
 </body>
 </html>
