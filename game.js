@@ -3,49 +3,51 @@ const ctx = canvas.getContext("2d");
 const statusText = document.getElementById("status-text");
 const resetBtn = document.getElementById("reset-btn");
 
-// --- GAME CONSTANTS (Exact Timing Specs) ---
+// --- GAME CONSTANTS ---
 const WALK_DURATION = 7;          // 7 seconds per walk
-const GUARD_A_ABSENCE = 90;       // 90 seconds Guard A is gone
-const INSULT_DURATION = 4.5;      // Seconds Guard B stops to insult neighbor
+const GUARD_A_ABSENCE = 90;       // 90 seconds Guard A leaves the hall
+const INSULT_DURATION = 4.8;      // Seconds Guard B stops to insult across the hall
 const INSULTS = [
-  "Still hiding under that rag, worm?",
-  "No one's coming for you in this tower.",
-  "Rot in the dark, hooded rat."
+  "Still hiding under that cloak, rat?",
+  "No one remembers you in this tower.",
+  "Keep your face hidden, coward."
 ];
 
 // --- GAME STATE ---
 let lastTime = 0;
+let totalTime = 0;
 let gameState = "PLAYING"; // PLAYING, CAUGHT, WON
 let stateMessage = "";
 
-// Depth: 0.0 = Far end of hallway, 1.0 = Right in front of your cell bars
+// Mouse tracking for visible first-person hands
+let mouseX = canvas.width / 2;
+let mouseY = canvas.height - 90;
+
+// Corridor position: -1.0 (left end) to +1.0 (right end)
 let guardA = {
-  depth: 0.15,
-  dir: 1,            // 1 = walking toward you, -1 = walking away
+  pos: -0.85,
+  dir: 1,
   walksCompleted: 0,
   present: true,
   awayTimer: 0
 };
 
 let guardB = {
-  depth: 0.85,
+  pos: 0.85,
   dir: -1,
   walksCompleted: 0,
   isDistracted: false,
   insultTimer: 0,
   currentInsult: "",
-  xOffset: 0,        // Horizontal drag offset when grabbed
-  yOffset: 0,
+  stumbled: false,       // True once grabbed: guard drops to knees on the floor
+  pullProgress: 0,       // 0.0 (across corridor) -> 1.0 (pulled into your cell bars)
+  lateralOffset: 0,
   knockedOut: false
 };
 
-// Mouse / Grabbing State
 let isGrabbing = false;
-let grabStartX = 0;
 let grabStartY = 0;
-let lastMouseX = 0;
-let lastMouseY = 0;
-let guardScreenBounds = { x: 0, y: 0, w: 0, h: 0 };
+let guardHitbox = { x: 0, y: 0, w: 0, h: 0 };
 
 function resetGame() {
   gameState = "PLAYING";
@@ -53,7 +55,7 @@ function resetGame() {
   isGrabbing = false;
 
   guardA = {
-    depth: 0.15,
+    pos: -0.85,
     dir: 1,
     walksCompleted: 0,
     present: true,
@@ -61,82 +63,74 @@ function resetGame() {
   };
 
   guardB = {
-    depth: 0.85,
+    pos: 0.85,
     dir: -1,
     walksCompleted: 0,
     isDistracted: false,
     insultTimer: 0,
     currentInsult: "",
-    xOffset: 0,
-    yOffset: 0,
+    stumbled: false,
+    pullProgress: 0,
+    lateralOffset: 0,
     knockedOut: false
   };
 
-  statusText.textContent = "Wait for the second guard to leave...";
+  statusText.textContent = "Watch the guards patrol across the stone corridor...";
 }
 
 resetBtn.addEventListener("click", resetGame);
 
-// --- INPUT HANDLING (Grab & Pull Toward Cell Bars) ---
-canvas.addEventListener("mousedown", (e) => {
-  if (gameState !== "PLAYING") return;
-
-  const rect = canvas.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const my = e.clientY - rect.top;
-
-  // Check if player clicked on Guard B
-  const b = guardScreenBounds;
-  const hitGuardB =
-    mx >= b.x && mx <= b.x + b.w &&
-    my >= b.y && my <= b.y + b.h;
-
-  if (hitGuardB) {
-    if (!guardA.present && guardB.isDistracted) {
-      isGrabbing = true;
-      grabStartX = mx;
-      grabStartY = my;
-      lastMouseX = mx;
-      lastMouseY = my;
-      statusText.textContent = "DRAG HIM TOWARD YOUR CELL BARS!";
-    } else {
-      triggerCaught("You reached out while a guard was watching!");
-    }
-  }
-});
-
+// --- INPUT HANDLING ---
 canvas.addEventListener("mousemove", (e) => {
+  const rect = canvas.getBoundingClientRect();
+  mouseX = e.clientX - rect.left;
+  mouseY = e.clientY - rect.top;
+
   if (!isGrabbing || gameState !== "PLAYING") return;
 
-  const rect = canvas.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const my = e.clientY - rect.top;
+  // Pulling mouse downward pulls the stumbled guard forward toward your cell bars
+  const pullDelta = Math.max(0, mouseY - grabStartY);
+  guardB.pullProgress = Math.min(1, pullDelta / 150);
+  guardB.lateralOffset = (mouseX - canvas.width / 2) * 0.25;
 
-  const dx = mx - lastMouseX;
-  const dy = my - lastMouseY;
-  lastMouseX = mx;
-  lastMouseY = my;
-
-  // Move Guard B with mouse drag
-  guardB.xOffset += dx;
-  guardB.yOffset += dy;
-
-  // Pull distance toward the foreground cell bars (downward/inward pull)
-  const pullDistance = Math.hypot(mx - grabStartX, my - grabStartY);
-
-  if (pullDistance > 115) {
+  if (guardB.pullProgress >= 1) {
     isGrabbing = false;
     guardB.knockedOut = true;
     gameState = "WON";
-    stateMessage = "GUARD KNOCKED OUT! You grab the cell keys from his belt.";
-    statusText.textContent = "Success! Click Restart to test again.";
+    stateMessage = "GUARD KNOCKED OUT! You pulled him into the bars and grabbed his keys.";
+    statusText.textContent = "Success! Click Restart to play again.";
+  }
+});
+
+canvas.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || gameState !== "PLAYING") return;
+
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+
+  const hit =
+    mx >= guardHitbox.x &&
+    mx <= guardHitbox.x + guardHitbox.w &&
+    my >= guardHitbox.y &&
+    my <= guardHitbox.y + guardHitbox.h;
+
+  if (hit) {
+    if (!guardA.present && guardB.isDistracted) {
+      isGrabbing = true;
+      guardB.stumbled = true; // Guard stumbles to the stone floor
+      grabStartY = my;
+      statusText.textContent = "HE STUMBLED! Keep holding and pull your hands DOWN toward your cell bars!";
+    } else {
+      triggerCaught("You reached through the bars while a guard was alert!");
+    }
   }
 });
 
 window.addEventListener("mouseup", () => {
   if (isGrabbing && gameState === "PLAYING") {
     isGrabbing = false;
-    triggerCaught("You lost your grip and the guard spotted you!");
+    triggerCaught("You let go before pulling him into the bars!");
   }
 });
 
@@ -146,310 +140,535 @@ function triggerCaught(reason) {
   statusText.textContent = "Failed. Click Restart to try again.";
 }
 
-// --- UPDATE LOGIC ---
+// --- UPDATE LOOP ---
 function update(dt) {
+  totalTime += dt;
   if (gameState !== "PLAYING") return;
 
-  const walkSpeed = 0.75 / WALK_DURATION; // Covers hallway depth (0.15 to 0.90) in 7s
+  const walkSpeed = 1.7 / WALK_DURATION; // Traverses -0.85 to +0.85 in 7 seconds
 
   // 1. Update Guard A
   if (guardA.present) {
-    guardA.depth += guardA.dir * walkSpeed * dt;
+    guardA.pos += guardA.dir * walkSpeed * dt;
 
-    if (guardA.depth >= 0.85) {
-      guardA.depth = 0.85;
+    if (guardA.pos >= 0.85) {
+      guardA.pos = 0.85;
       guardA.dir = -1;
       guardA.walksCompleted++;
-    } else if (guardA.depth <= 0.15) {
-      guardA.depth = 0.15;
+    } else if (guardA.pos <= -0.85) {
+      guardA.pos = -0.85;
       guardA.dir = 1;
       guardA.walksCompleted++;
     }
 
-    // After 2 walks, Guard A leaves for 90 seconds
     if (guardA.walksCompleted >= 2) {
       guardA.present = false;
       guardA.awayTimer = GUARD_A_ABSENCE;
-      statusText.textContent = "One guard left the hall (90s window). Watch the remaining guard...";
+      statusText.textContent = "One guard left the hall for 90s. Wait for the other guard's distraction...";
     }
   } else {
     guardA.awayTimer -= dt;
     if (guardA.awayTimer <= 0) {
       guardA.present = true;
       guardA.walksCompleted = 0;
-      guardA.depth = 0.15;
+      guardA.pos = -0.85;
       guardA.dir = 1;
-      statusText.textContent = "The second guard has returned to the hallway!";
+      statusText.textContent = "The second guard has returned!";
     }
   }
 
   // 2. Update Guard B
-  if (isGrabbing) return; // Frozen in struggle while player drags him
+  if (isGrabbing || guardB.stumbled) return;
 
   if (guardB.isDistracted) {
     guardB.insultTimer -= dt;
     if (guardB.insultTimer <= 0) {
       guardB.isDistracted = false;
       guardB.walksCompleted = 0;
-      statusText.textContent = "He stopped looking down—stay still!";
+      statusText.textContent = "He resumed his patrol—stay still!";
     }
     return;
   }
 
-  guardB.depth += guardB.dir * walkSpeed * dt;
+  guardB.pos += guardB.dir * walkSpeed * dt;
 
-  if (guardB.depth >= 0.88) {
-    guardB.depth = 0.88;
+  // Check if crossing center (directly in front of the facing cell) after 2 walks
+  if (guardB.walksCompleted >= 2 && Math.abs(guardB.pos) < 0.04) {
+    guardB.pos = 0;
+    guardB.isDistracted = true;
+    guardB.insultTimer = INSULT_DURATION;
+    guardB.currentInsult = INSULTS[Math.floor(Math.random() * INSULTS.length)];
+    if (!guardA.present) {
+      statusText.textContent = "NOW! Grab him with your hands (Left-Click & Hold), then pull DOWN!";
+    }
+    return;
+  }
+
+  if (guardB.pos >= 0.85) {
+    guardB.pos = 0.85;
     guardB.dir = -1;
     guardB.walksCompleted++;
-    checkGuardBDistraction();
-  } else if (guardB.depth <= 0.18) {
-    guardB.depth = 0.18;
+  } else if (guardB.pos <= -0.85) {
+    guardB.pos = -0.85;
     guardB.dir = 1;
     guardB.walksCompleted++;
   }
 }
 
-function checkGuardBDistraction() {
-  // Every 2 walks, when near your section of the hallway, he stops to insult the neighboring prisoner
-  if (guardB.walksCompleted >= 2) {
-    guardB.isDistracted = true;
-    guardB.insultTimer = INSULT_DURATION;
-    guardB.currentInsult = INSULTS[Math.floor(Math.random() * INSULTS.length)];
-    if (!guardA.present) {
-      statusText.textContent = "NOW! Left-click and hold the guard, then drag toward your bars!";
+// --- REALISTIC 2.5D RENDERING ---
+function drawStoneBlocks(x, y, w, h, rows, cols, baseShade) {
+  const blockW = w / cols;
+  const blockH = h / rows;
+
+  for (let r = 0; r < rows; r++) {
+    const offset = (r % 2) * (blockW * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const bx = x + c * blockW + offset;
+      const by = y + r * blockH;
+
+      // Deterministic weathering variation
+      const hash = Math.sin(r * 17.3 + c * 31.7) * 10;
+      const shade = Math.max(15, Math.min(75, baseShade + hash));
+
+      ctx.fillStyle = `rgb(${shade + 4}, ${shade + 2}, ${shade + 7})`;
+      ctx.fillRect(bx + 1, by + 1, blockW - 2, blockH - 2);
+
+      // Subtle top-edge highlight & bottom shadow for 3D stone bevel
+      ctx.fillStyle = "rgba(255, 245, 230, 0.04)";
+      ctx.fillRect(bx + 2, by + 2, blockW - 4, 2);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+      ctx.fillRect(bx + 1, by + blockH - 3, blockW - 2, 2);
     }
   }
 }
 
-// --- 2.5D RENDERING ---
-function drawHallway() {
+function drawEnvironment() {
   const W = canvas.width;
   const H = canvas.height;
 
-  // Background Stone Wall (Far end of hallway + Prairie Window)
-  ctx.fillStyle = "#222026";
-  ctx.fillRect(0, 0, W, H);
+  // 1. Stone Ceiling with perspective beams
+  const ceilingGrad = ctx.createLinearGradient(0, 0, 0, 125);
+  ceilingGrad.addColorStop(0, "#0d0c10");
+  ceilingGrad.addColorStop(1, "#1e1b22");
+  ctx.fillStyle = ceilingGrad;
+  ctx.fillRect(0, 0, W, 125);
 
-  // Perspective vanishing box (far wall)
-  const farX = 330, farY = 140, farW = 300, farH = 210;
+  // 2. Back Corridor Wall (Facing You)
+  drawStoneBlocks(0, 115, W, 315, 7, 14, 38);
 
-  // Ceiling
-  ctx.fillStyle = "#19171c";
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(W, 0);
-  ctx.lineTo(farX + farW, farY);
-  ctx.lineTo(farX, farY);
-  ctx.closePath();
-  ctx.fill();
+  // 3. Stone Flagstone Floor (Perspective Corridor)
+  const floorGrad = ctx.createLinearGradient(0, 425, 0, H);
+  floorGrad.addColorStop(0, "#1c1920");
+  floorGrad.addColorStop(0.5, "#2b2730");
+  floorGrad.addColorStop(1, "#141217");
+  ctx.fillStyle = floorGrad;
+  ctx.fillRect(0, 425, W, H - 425);
 
-  // Floor
-  ctx.fillStyle = "#29262e";
-  ctx.beginPath();
-  ctx.moveTo(0, H);
-  ctx.lineTo(W, H);
-  ctx.lineTo(farX + farW, farY + farH);
-  ctx.lineTo(farX, farY + farH);
-  ctx.closePath();
-  ctx.fill();
-
-  // Left Wall (Neighboring Cell & Hallway)
-  ctx.fillStyle = "#322e38";
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(farX, farY);
-  ctx.lineTo(farX, farY + farH);
-  ctx.lineTo(0, H);
-  ctx.closePath();
-  ctx.fill();
-
-  // Right Wall
-  ctx.fillStyle = "#2b2830";
-  ctx.beginPath();
-  ctx.moveTo(W, 0);
-  ctx.lineTo(farX + farW, farY);
-  ctx.lineTo(farX + farW, farY + farH);
-  ctx.lineTo(W, H);
-  ctx.closePath();
-  ctx.fill();
-
-  // Far Wall & Small Tower Window overlooking the Prairie
-  ctx.fillStyle = "#242129";
-  ctx.fillRect(farX, farY, farW, farH);
-
-  // Tower Window showing green prairie & sky
-  const winX = farX + 115, winY = farY + 35, winW = 70, winH = 85;
-  ctx.fillStyle = "#7da2b8"; // Sky
-  ctx.fillRect(winX, winY, winW, winH * 0.65);
-  ctx.fillStyle = "#567343"; // Prairie grass
-  ctx.fillRect(winX, winY + winH * 0.65, winW, winH * 0.35);
-  ctx.strokeStyle = "#141217";
-  ctx.lineWidth = 4;
-  ctx.strokeRect(winX, winY, winW, winH);
-}
-
-function drawNeighborPrisoner() {
-  // Neighboring cell alcove on the left wall
-  ctx.fillStyle = "#121014";
-  ctx.beginPath();
-  ctx.moveTo(60, 110);
-  ctx.lineTo(230, 155);
-  ctx.lineTo(230, 415);
-  ctx.lineTo(60, 480);
-  ctx.closePath();
-  ctx.fill();
-
-  // Prisoner in brown cloak & hood (hiding face)
-  const px = 145;
-  const py = 320;
-
-  // Cloak body
-  ctx.fillStyle = "#5c3d28";
-  ctx.beginPath();
-  ctx.moveTo(px - 42, py + 110);
-  ctx.lineTo(px - 28, py - 10);
-  ctx.lineTo(px + 28, py - 10);
-  ctx.lineTo(px + 45, py + 110);
-  ctx.closePath();
-  ctx.fill();
-
-  // Hood
-  ctx.fillStyle = "#4a301f";
-  ctx.beginPath();
-  ctx.arc(px, py - 22, 26, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Shadowed face inside hood
-  ctx.fillStyle = "#140e0a";
-  ctx.beginPath();
-  ctx.arc(px + 5, py - 20, 14, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Neighbor's cell bars
-  ctx.strokeStyle = "#1c1c21";
-  ctx.lineWidth = 7;
-  for (let bx = 85; bx <= 215; bx += 32) {
+  // Perspective floor flagstone joints
+  ctx.strokeStyle = "rgba(8, 7, 10, 0.65)";
+  ctx.lineWidth = 2;
+  for (let i = -6; i <= 6; i++) {
     ctx.beginPath();
-    ctx.moveTo(bx, 118);
-    ctx.lineTo(bx, 470);
+    ctx.moveTo(W / 2 + i * 75, 425);
+    ctx.lineTo(W / 2 + i * 145, H);
     ctx.stroke();
   }
+  for (const fy of [450, 485, 530]) {
+    ctx.beginPath();
+    ctx.moveTo(0, fy);
+    ctx.lineTo(W, fy);
+    ctx.stroke();
+  }
+
+  // 4. Tower Window on Left Back Wall showing the Prairie
+  const winX = 105, winY = 165, winW = 115, winH = 140;
+  // Deep stone window sill recess
+  ctx.fillStyle = "#16141a";
+  ctx.fillRect(winX - 10, winY - 10, winW + 20, winH + 20);
+
+  // Prairie & Sky inside window
+  const skyGrad = ctx.createLinearGradient(0, winY, 0, winY + winH * 0.65);
+  skyGrad.addColorStop(0, "#5c85a6");
+  skyGrad.addColorStop(1, "#a7c4d6");
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(winX, winY, winW, winH * 0.65);
+
+  // Distant prairie hills & grass
+  ctx.fillStyle = "#4d6b38";
+  ctx.fillRect(winX, winY + winH * 0.62, winW, winH * 0.38);
+  ctx.fillStyle = "#3b542a";
+  ctx.beginPath();
+  ctx.ellipse(winX + 35, winY + winH * 0.66, 55, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Window Iron Bars
+  ctx.fillStyle = "#141317";
+  ctx.fillRect(winX + winW * 0.33, winY, 5, winH);
+  ctx.fillRect(winX + winW * 0.66, winY, 5, winH);
+  ctx.fillRect(winX, winY + winH * 0.5, winW, 5);
+
+  // 5. Flickering Wall Torch on Right Back Wall
+  drawTorch(845, 225);
+
+  // 6. Warm Torchlight Glow Overlay across Corridor
+  const flicker = Math.sin(totalTime * 11) * 0.03 + Math.cos(totalTime * 17) * 0.02;
+  const torchLight = ctx.createRadialGradient(845, 210, 20, 720, 270, 520);
+  torchLight.addColorStop(0, `rgba(255, 165, 65, ${0.32 + flicker})`);
+  torchLight.addColorStop(0.5, `rgba(210, 110, 35, ${0.12 + flicker * 0.5})`);
+  torchLight.addColorStop(1, "rgba(10, 8, 12, 0.55)");
+  ctx.fillStyle = torchLight;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawTorch(tx, ty) {
+  // Iron wall bracket
+  ctx.fillStyle = "#1c1a1f";
+  ctx.fillRect(tx - 4, ty, 8, 36);
+  ctx.fillRect(tx - 10, ty + 8, 20, 5);
+
+  // Animated flame
+  const sway = Math.sin(totalTime * 14) * 3;
+  const flameGrad = ctx.createRadialGradient(tx + sway, ty - 12, 2, tx, ty - 8, 24);
+  flameGrad.addColorStop(0, "#fff7cc");
+  flameGrad.addColorStop(0.4, "#ff9d2e");
+  flameGrad.addColorStop(1, "rgba(255, 60, 0, 0)");
+
+  ctx.fillStyle = flameGrad;
+  ctx.beginPath();
+  ctx.moveTo(tx - 9, ty);
+  ctx.quadraticCurveTo(tx - 12, ty - 18, tx + sway, ty - 34);
+  ctx.quadraticCurveTo(tx + 12, ty - 18, tx + 9, ty);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawFacingPrisonerCell() {
+  // Directly across the hallway facing the player
+  const cellX = 395;
+  const cellY = 145;
+  const cellW = 234;
+  const cellH = 280;
+
+  // Dark stone archway frame
+  ctx.fillStyle = "#19171c";
+  ctx.fillRect(cellX - 14, cellY - 14, cellW + 28, cellH + 14);
+
+  // Pitch-dark cell interior with subtle depth gradient
+  const cellGrad = ctx.createRadialGradient(
+    cellX + cellW / 2,
+    cellY + cellH * 0.55,
+    15,
+    cellX + cellW / 2,
+    cellY + cellH * 0.55,
+    150
+  );
+  cellGrad.addColorStop(0, "#1d1918");
+  cellGrad.addColorStop(1, "#080709");
+  ctx.fillStyle = cellGrad;
+  ctx.fillRect(cellX, cellY, cellW, cellH);
+
+  // --- Prisoner in Brown Cloak & Hood Facing Forward ---
+  const px = cellX + cellW / 2;
+  const py = cellY + 165;
+
+  // Heavy draped brown cloak
+  const cloakGrad = ctx.createLinearGradient(px - 55, py, px + 55, py + 115);
+  cloakGrad.addColorStop(0, "#3b2618");
+  cloakGrad.addColorStop(0.5, "#593b26");
+  cloakGrad.addColorStop(1, "#2b1b11");
+  ctx.fillStyle = cloakGrad;
+
+  ctx.beginPath();
+  ctx.moveTo(px - 52, cellY + cellH);
+  ctx.lineTo(px - 38, py + 12);
+  ctx.quadraticCurveTo(px, py - 5, px + 38, py + 12);
+  ctx.lineTo(px + 52, cellY + cellH);
+  ctx.closePath();
+  ctx.fill();
+
+  // Cloak folds
+  ctx.strokeStyle = "#24160d";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(px - 16, py + 22);
+  ctx.lineTo(px - 24, cellY + cellH);
+  ctx.moveTo(px + 14, py + 22);
+  ctx.lineTo(px + 20, cellY + cellH);
+  ctx.stroke();
+
+  // Deep Brown Hood
+  ctx.fillStyle = "#472e1d";
+  ctx.beginPath();
+  ctx.arc(px, py - 14, 30, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Complete Shadow Inside Hood (Hiding Face)
+  ctx.fillStyle = "#090706";
+  ctx.beginPath();
+  ctx.ellipse(px, py - 10, 17, 21, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Iron Bars of the Facing Cell
+  for (let bx = cellX + 22; bx <= cellX + cellW - 20; bx += 38) {
+    const barGrad = ctx.createLinearGradient(bx - 4, 0, bx + 4, 0);
+    barGrad.addColorStop(0, "#121114");
+    barGrad.addColorStop(0.5, "#3a3842");
+    barGrad.addColorStop(1, "#0d0c0f");
+    ctx.fillStyle = barGrad;
+    ctx.fillRect(bx - 4, cellY, 8, cellH);
+  }
+  // Horizontal lock bar
+  ctx.fillStyle = "#17161a";
+  ctx.fillRect(cellX, cellY + 135, cellW, 10);
 }
 
 function drawGuard(guard, isTargetGuard) {
   if (isTargetGuard && guard.knockedOut) {
-    // Draw knocked-out guard slumped near your bars
-    ctx.fillStyle = "#59626e";
-    ctx.fillRect(360, 430, 170, 55);
-    ctx.fillStyle = "#8a6d53";
+    // Knocked out right against the base of your cell bars
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
     ctx.beginPath();
-    ctx.arc(350, 455, 22, 0, Math.PI * 2);
+    ctx.ellipse(512, 520, 125, 32, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#4f5661";
+    ctx.fillRect(415, 470, 190, 58);
+    ctx.fillStyle = "#3d2b1f";
+    ctx.fillRect(435, 475, 110, 48);
+    ctx.fillStyle = "#b58b6b";
+    ctx.beginPath();
+    ctx.arc(405, 498, 24, 0, Math.PI * 2);
     ctx.fill();
     return;
   }
 
-  // Scale & position based on 2.5D depth (0.15 far -> 0.90 close)
-  const scale = 0.45 + guard.depth * 0.75;
-  const baseX = (isTargetGuard ? 365 : 530) + (isTargetGuard ? guard.xOffset : 0);
-  const baseY = 345 + guard.depth * 145 + (isTargetGuard ? guard.yOffset : 0);
+  // Base X along the corridor
+  let gx = canvas.width / 2 + guard.pos * 410;
+  // Base Y: normal patrol at 445, pulled closer (downward) as player drags stumbled guard
+  let gy = 445;
+  let scale = 1.0;
 
-  const bodyW = 64 * scale;
-  const bodyH = 140 * scale;
+  if (isTargetGuard && guard.stumbled) {
+    gx += guard.lateralOffset;
+    gy = 465 + guard.pullProgress * 85;
+    scale = 1.05 + guard.pullProgress * 0.35;
+  }
+
+  // Ground contact shadow
+  ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+  ctx.beginPath();
+  ctx.ellipse(gx, gy + 4, 42 * scale, 12 * scale, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const walkBob =
+    guard.isDistracted || guard.stumbled ? 0 : Math.abs(Math.sin(totalTime * 7)) * 5;
+
+  if (isTargetGuard && guard.stumbled) {
+    // --- STUMBLED ON HANDS & KNEES ON THE STONE FLOOR ---
+    const bodyW = 92 * scale;
+    const bodyH = 95 * scale;
+    const drawX = gx - bodyW / 2;
+    const drawY = gy - bodyH;
+
+    guardHitbox = { x: drawX - 20, y: drawY - 25, w: bodyW + 40, h: bodyH + 35 };
+
+    // Kneeling legs
+    ctx.fillStyle = "#2b211b";
+    ctx.fillRect(drawX + 12 * scale, drawY + 55 * scale, 68 * scale, 40 * scale);
+
+    // Hunched chainmail & leather torso
+    ctx.fillStyle = "#5c636e";
+    ctx.fillRect(drawX + 8 * scale, drawY + 18 * scale, 76 * scale, 52 * scale);
+    ctx.fillStyle = "#4a3323";
+    ctx.fillRect(drawX + 16 * scale, drawY + 22 * scale, 60 * scale, 44 * scale);
+
+    // Guard's head lowered in shock
+    ctx.fillStyle = "#c49674";
+    ctx.beginPath();
+    ctx.arc(gx, drawY + 16 * scale, 22 * scale, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Iron skullcap
+    ctx.fillStyle = "#484d54";
+    ctx.beginPath();
+    ctx.arc(gx, drawY + 12 * scale, 23 * scale, Math.PI, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  // --- STANDING / WALKING GUARD (PARTIAL ARMOR) ---
+  const bodyW = 68 * scale;
+  const bodyH = 165 * scale;
   const headR = 22 * scale;
-
-  const drawX = baseX - bodyW / 2;
-  const drawY = baseY - bodyH;
+  const drawX = gx - bodyW / 2;
+  const drawY = gy - bodyH - walkBob;
 
   if (isTargetGuard) {
-    guardScreenBounds = {
-      x: drawX - 15,
-      y: drawY - headR * 2 - 10,
-      w: bodyW + 30,
-      h: bodyH + headR * 2 + 20
+    guardHitbox = {
+      x: drawX - 20,
+      y: drawY - headR * 2 - 15,
+      w: bodyW + 40,
+      h: bodyH + headR * 2 + 25
     };
   }
 
-  // Tunic / Pants
-  ctx.fillStyle = "#3b2d26";
-  ctx.fillRect(drawX + bodyW * 0.15, drawY + bodyH * 0.55, bodyW * 0.7, bodyH * 0.45);
+  // Legs & Boots
+  const stride = guard.isDistracted ? 0 : Math.sin(totalTime * 7) * 10;
+  ctx.fillStyle = "#2b211b";
+  ctx.fillRect(gx - 22 + stride * 0.5, drawY + bodyH * 0.55, 18, bodyH * 0.45);
+  ctx.fillRect(gx + 4 - stride * 0.5, drawY + bodyH * 0.55, 18, bodyH * 0.45);
 
-  // Partial Armor (Chainmail & Leather Chestplate — not full battle armor)
-  ctx.fillStyle = "#6c737d"; // Chainmail sleeves/base
+  // Chainmail Shirt (Partial Armor)
+  const mailGrad = ctx.createLinearGradient(drawX, drawY, drawX + bodyW, drawY);
+  mailGrad.addColorStop(0, "#4b5159");
+  mailGrad.addColorStop(0.5, "#78808c");
+  mailGrad.addColorStop(1, "#3f444b");
+  ctx.fillStyle = mailGrad;
   ctx.fillRect(drawX, drawY, bodyW, bodyH * 0.6);
 
-  ctx.fillStyle = "#523a28"; // Leather jerkin over chest
-  ctx.fillRect(drawX + bodyW * 0.12, drawY + 4 * scale, bodyW * 0.76, bodyH * 0.52);
+  // Studded Leather Jerkin over Chainmail
+  ctx.fillStyle = "#4f3624";
+  ctx.fillRect(drawX + 9, drawY + 4, bodyW - 18, bodyH * 0.54);
+  ctx.strokeStyle = "#2b1c12";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(drawX + 9, drawY + 4, bodyW - 18, bodyH * 0.54);
 
-  // Head (tilts down toward neighbor cell if distracted)
-  const headX = isTargetGuard && guard.isDistracted ? baseX - 14 * scale : baseX;
-  const headY = isTargetGuard && guard.isDistracted ? drawY - headR * 0.55 : drawY - headR;
+  // Leather Belt & Brass Buckle
+  ctx.fillStyle = "#21160f";
+  ctx.fillRect(drawX + 6, drawY + bodyH * 0.48, bodyW - 12, 10);
+  ctx.fillStyle = "#bfa054";
+  ctx.fillRect(gx - 7, drawY + bodyH * 0.47, 14, 12);
 
-  ctx.fillStyle = "#c99e7d";
+  // Head (Turned away/down toward the facing cell when insulting prisoner)
+  const headY = isTargetGuard && guard.isDistracted ? drawY - headR * 0.6 : drawY - headR;
+  ctx.fillStyle = "#c49674";
   ctx.beginPath();
-  ctx.arc(headX, headY, headR, 0, Math.PI * 2);
+  ctx.arc(gx, headY, headR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Simple leather/iron cap (not a full battle helm)
-  ctx.fillStyle = "#4d5259";
+  // Simple Iron Skullcap (No full battle helmet)
+  ctx.fillStyle = "#4c5159";
   ctx.beginPath();
-  ctx.arc(headX, headY - 3 * scale, headR * 1.02, Math.PI, Math.PI * 2);
+  ctx.arc(gx, headY - 3, headR * 1.04, Math.PI, Math.PI * 2);
   ctx.fill();
 
-  // Insult speech bubble when distracted
-  if (isTargetGuard && guard.isDistracted && !isGrabbing) {
-    ctx.fillStyle = "#f2ebd9";
-    ctx.fillRect(baseX - 130, headY - 68, 260, 34);
-    ctx.strokeStyle = "#2b2520";
+  // Speech Bubble when insulting the facing prisoner
+  if (isTargetGuard && guard.isDistracted) {
+    ctx.fillStyle = "rgba(242, 234, 216, 0.95)";
+    ctx.fillRect(gx - 145, headY - 72, 290, 36);
+    ctx.strokeStyle = "#2b221b";
     ctx.lineWidth = 2;
-    ctx.strokeRect(baseX - 130, headY - 68, 260, 34);
+    ctx.strokeRect(gx - 145, headY - 72, 290, 36);
 
-    ctx.fillStyle = "#1c1815";
-    ctx.font = "bold 13px Courier New";
+    ctx.fillStyle = "#1c1612";
+    ctx.font = "bold 14px Georgia";
     ctx.textAlign = "center";
-    ctx.fillText(guard.currentInsult, baseX, headY - 47);
+    ctx.fillText(guard.currentInsult, gx, headY - 49);
     ctx.textAlign = "left";
   }
 }
 
 function drawPlayerCellBars() {
-  // First-person foreground iron bars (your cell)
-  ctx.fillStyle = "#121114";
-  const barPositions = [110, 290, 480, 670, 850];
+  // Heavy First-Person Iron Bars in the Foreground
+  const bars = [120, 315, 512, 709, 904];
 
-  for (const bx of barPositions) {
-    ctx.fillRect(bx - 12, 0, 24, canvas.height);
-    // Subtle metallic highlight
-    ctx.fillStyle = "#29272e";
-    ctx.fillRect(bx - 6, 0, 4, canvas.height);
-    ctx.fillStyle = "#121114";
+  for (const bx of bars) {
+    // Cast shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.fillRect(bx + 12, 0, 10, canvas.height);
+
+    // Cylindrical metallic bar shading
+    const barGrad = ctx.createLinearGradient(bx - 14, 0, bx + 14, 0);
+    barGrad.addColorStop(0, "#0b0a0d");
+    barGrad.addColorStop(0.35, "#323038");
+    barGrad.addColorStop(0.6, "#1a191f");
+    barGrad.addColorStop(1, "#08070a");
+    ctx.fillStyle = barGrad;
+    ctx.fillRect(bx - 14, 0, 28, canvas.height);
   }
 
-  // Horizontal crossbar
-  ctx.fillRect(0, 75, canvas.width, 22);
+  // Heavy horizontal iron crossbar
+  const crossGrad = ctx.createLinearGradient(0, 62, 0, 88);
+  crossGrad.addColorStop(0, "#29272e");
+  crossGrad.addColorStop(1, "#0b0a0d");
+  ctx.fillStyle = crossGrad;
+  ctx.fillRect(0, 62, canvas.width, 26);
 }
 
-function drawTimerOverlay() {
+function drawFirstPersonHands() {
+  // Visible Prisoner Arms & Hands reaching toward cursor / grabbing guard
+  const leftAnchorX = canvas.width * 0.34;
+  const rightAnchorX = canvas.width * 0.66;
+  const anchorY = canvas.height + 20;
+
+  // Target hand positions follow cursor (clamped to realistic reach)
+  const reachX = Math.max(220, Math.min(canvas.width - 220, mouseX));
+  const reachY = Math.max(290, Math.min(canvas.height - 30, mouseY));
+
+  const leftHandX = isGrabbing ? reachX - 36 : reachX - 75;
+  const rightHandX = isGrabbing ? reachX + 36 : reachX + 75;
+  const handY = reachY;
+
+  drawSingleArmAndHand(leftAnchorX, anchorY, leftHandX, handY, true);
+  drawSingleArmAndHand(rightAnchorX, anchorY, rightHandX, handY, false);
+}
+
+function drawSingleArmAndHand(ax, ay, hx, hy, isLeft) {
+  // Forearm (tattered prisoner sleeve + weathered skin)
+  ctx.strokeStyle = "#9e7456";
+  ctx.lineWidth = 26;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(hx, hy + 14);
+  ctx.stroke();
+
+  // Tattered cloth cuff near wrist
+  ctx.strokeStyle = "#3d352e";
+  ctx.lineWidth = 30;
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo((ax + hx) * 0.55, (ay + hy) * 0.55 + 10);
+  ctx.stroke();
+
+  // Palm / Back of Hand
+  ctx.fillStyle = "#b38564";
+  ctx.beginPath();
+  ctx.ellipse(hx, hy, 18, 22, isLeft ? 0.2 : -0.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Fingers (Curled tightly when grabbing, open when hovering)
+  ctx.fillStyle = "#9c7051";
+  const fingerCurl = isGrabbing ? 8 : 18;
+  for (let f = -1.5; f <= 1.5; f += 1) {
+    ctx.beginPath();
+    ctx.roundRect(hx + f * 7 - 3, hy - fingerCurl, 6, fingerCurl, 3);
+    ctx.fill();
+  }
+}
+
+function drawHUDWarnings() {
   if (!guardA.present && gameState === "PLAYING") {
-    ctx.fillStyle = "rgba(20, 18, 24, 0.75)";
-    ctx.fillRect(canvas.width - 245, 18, 225, 36);
-    ctx.fillStyle = "#e0b458";
-    ctx.font = "bold 15px Courier New";
-    ctx.fillText(`2nd Guard Returns: ${Math.ceil(guardA.awayTimer)}s`, canvas.width - 232, 41);
+    ctx.fillStyle = "rgba(15, 13, 18, 0.82)";
+    ctx.fillRect(canvas.width - 265, 16, 245, 36);
+    ctx.strokeStyle = "#5c4938";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(canvas.width - 265, 16, 245, 36);
+
+    ctx.fillStyle = "#e6b85c";
+    ctx.font = "bold 15px Georgia";
+    ctx.fillText(`2nd Guard Returns: ${Math.ceil(guardA.awayTimer)}s`, canvas.width - 250, 39);
   }
-}
 
-function drawEndOverlay() {
-  if (gameState === "PLAYING") return;
+  if (gameState !== "PLAYING") {
+    ctx.fillStyle = "rgba(8, 7, 10, 0.82)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  ctx.fillStyle = "rgba(10, 9, 12, 0.78)";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  ctx.fillStyle = gameState === "WON" ? "#84c973" : "#d95b5b";
-  ctx.font = "bold 26px Courier New";
-  ctx.textAlign = "center";
-  ctx.fillText(stateMessage, canvas.width / 2, canvas.height / 2);
-  ctx.textAlign = "left";
+    ctx.fillStyle = gameState === "WON" ? "#88cc76" : "#db5c5c";
+    ctx.font = "bold 26px Georgia";
+    ctx.textAlign = "center";
+    ctx.fillText(stateMessage, canvas.width / 2, canvas.height / 2);
+    ctx.textAlign = "left";
+  }
 }
 
 function gameLoop(timestamp) {
@@ -459,26 +678,18 @@ function gameLoop(timestamp) {
   update(dt);
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  drawHallway();
-  drawNeighborPrisoner();
+  drawEnvironment();
+  drawFacingPrisonerCell();
 
-  // Draw guards sorted by depth (farther guard drawn first)
-  const guards = [];
-  if (guardA.present) guards.push({ obj: guardA, isTarget: false });
-  guards.push({ obj: guardB, isTarget: true });
-  guards.sort((a, b) => a.obj.depth - b.obj.depth);
-
-  for (const g of guards) {
-    drawGuard(g.obj, g.isTarget);
-  }
+  if (guardA.present) drawGuard(guardA, false);
+  drawGuard(guardB, true);
 
   drawPlayerCellBars();
-  drawTimerOverlay();
-  drawEndOverlay();
+  drawFirstPersonHands();
+  drawHUDWarnings();
 
   requestAnimationFrame(gameLoop);
 }
 
-// Start game
 resetGame();
 requestAnimationFrame(gameLoop);
