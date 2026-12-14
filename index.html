@@ -3,14 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tower Dungeon Escape</title>
+  <title>Tower Dungeon Escape — 3D</title>
   <link rel="stylesheet" href="style.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 </head>
 <body>
   <div id="game-wrapper">
-    <canvas id="gameCanvas" width="1024" height="576"></canvas>
+    <div id="canvas-container"></div>
+    <div id="vignette"></div>
+    <div id="speech-bubble" class="hidden"></div>
+    <div id="timer-badge" class="hidden">2nd Guard Returns: <span id="timer-val">90</span>s</div>
+    <div id="end-overlay" class="hidden">
+      <h2 id="end-title"></h2>
+      <p id="end-desc"></p>
+    </div>
     <div id="hud">
-      <span id="status-text">Observe the guards' patrol across the corridor...</span>
+      <span id="status-text">Observe the guards patrolling the stone corridor...</span>
       <button id="reset-btn">Restart</button>
     </div>
   </div>
