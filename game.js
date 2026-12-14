@@ -1,695 +1,759 @@
-const canvas = document.getElementById("gameCanvas");
-const ctx = canvas.getContext("2d");
+// --- DOM REFERENCES ---
+const container = document.getElementById("canvas-container");
 const statusText = document.getElementById("status-text");
 const resetBtn = document.getElementById("reset-btn");
+const speechBubble = document.getElementById("speech-bubble");
+const timerBadge = document.getElementById("timer-badge");
+const timerVal = document.getElementById("timer-val");
+const endOverlay = document.getElementById("end-overlay");
+const endTitle = document.getElementById("end-title");
+const endDesc = document.getElementById("end-desc");
 
 // --- GAME CONSTANTS ---
 const WALK_DURATION = 7;          // 7 seconds per walk
-const GUARD_A_ABSENCE = 90;       // 90 seconds Guard A leaves the hall
-const INSULT_DURATION = 4.8;      // Seconds Guard B stops to insult across the hall
+const GUARD_A_ABSENCE = 90;       // 90 seconds Guard A leaves the hallway
+const INSULT_DURATION = 5.0;      // Seconds Guard B stops to insult across the corridor
 const INSULTS = [
-  "Still hiding under that cloak, rat?",
-  "No one remembers you in this tower.",
-  "Keep your face hidden, coward."
+  '"Still hiding beneath that filthy cloak, worm?"',
+  '"No one remembers you in this forgotten tower."',
+  '"Keep your face buried in the dark, coward."'
 ];
 
-// --- GAME STATE ---
-let lastTime = 0;
+// --- THREE.JS HIGH-DETAIL PBR RENDERER ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x060609);
+scene.fog = new THREE.FogExp2(0x060609, 0.058);
+
+const baseCamPos = new THREE.Vector3(0, 1.66, 2.38);
+const camera = new THREE.PerspectiveCamera(56, 1080 / 608, 0.1, 60);
+camera.position.copy(baseCamPos);
+camera.lookAt(0, 1.42, -2.5);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+renderer.setSize(1080, 608);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.18;
+renderer.outputEncoding = THREE.sRGBEncoding;
+container.appendChild(renderer.domElement);
+
+// --- PROCEDURAL PBR TEXTURE & NORMAL MAP GENERATORS ---
+function heightCanvasToNormalTexture(heightCanvas, strength = 2.5, repeatX = 1, repeatY = 1) {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const srcCtx = heightCanvas.getContext("2d");
+  const srcData = srcCtx.getImageData(0, 0, w, h).data;
+
+  const normCanvas = document.createElement("canvas");
+  normCanvas.width = w;
+  normCanvas.height = h;
+  const normCtx = normCanvas.getContext("2d");
+  const outImg = normCtx.createImageData(w, h);
+  const outData = outImg.data;
+
+  const sample = (x, y) => {
+    const wx = (x + w) % w;
+    const wy = (y + h) % h;
+    return srcData[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = (sample(x + 1, y) - sample(x - 1, y)) * strength;
+      const dy = (sample(x, y + 1) - sample(x, y - 1)) * strength;
+      const len = Math.hypot(dx, dy, 1);
+      const idx = (y * w + x) * 4;
+      outData[idx] = ((-dx / len) * 0.5 + 0.5) * 255;
+      outData[idx + 1] = ((-dy / len) * 0.5 + 0.5) * 255;
+      outData[idx + 2] = ((1 / len) * 0.5 + 0.5) * 255;
+      outData[idx + 3] = 255;
+    }
+  }
+  normCtx.putImageData(outImg, 0, 0);
+
+  const tex = new THREE.CanvasTexture(normCanvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  return tex;
+}
+
+function buildStoneMaterialSet() {
+  const size = 512;
+  const colorC = document.createElement("canvas");
+  const heightC = document.createElement("canvas");
+  const roughC = document.createElement("canvas");
+  colorC.width = heightC.width = roughC.width = size;
+  colorC.height = heightC.height = roughC.height = size;
+
+  const cCtx = colorC.getContext("2d");
+  const hCtx = heightC.getContext("2d");
+  const rCtx = roughC.getContext("2d");
+
+  // Deep recessed mortar
+  cCtx.fillStyle = "#17161a";
+  cCtx.fillRect(0, 0, size, size);
+  hCtx.fillStyle = "#181818";
+  hCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = "#f0f0f0";
+  rCtx.fillRect(0, 0, size, size);
+
+  const rows = 8;
+  const cols = 4;
+  const bh = size / rows;
+  const bw = size / cols;
+
+  for (let r = 0; r < rows; r++) {
+    const offset = (r % 2) * (bw * 0.5);
+    for (let col = -1; col <= cols; col++) {
+      const x = col * bw + offset;
+      const y = r * bh;
+      const shade = 44 + ((r * 23 + col * 41) % 24);
+      const hVal = 165 + ((r * 17 + col * 29) % 45);
+
+      cCtx.fillStyle = `rgb(${shade + 3}, ${shade + 1}, ${shade + 6})`;
+      cCtx.fillRect(x + 4, y + 4, bw - 8, bh - 8);
+
+      hCtx.fillStyle = `rgb(${hVal}, ${hVal}, ${hVal})`;
+      hCtx.fillRect(x + 5, y + 5, bw - 10, bh - 10);
+
+      // Damp sheen patches on flagstones
+      const damp = 140 + ((r * 31 + col * 13) % 85);
+      rCtx.fillStyle = `rgb(${damp}, ${damp}, ${damp})`;
+      rCtx.fillRect(x + 4, y + 4, bw - 8, bh - 8);
+
+      // Micro-pitting & weathering cracks
+      for (let i = 0; i < 110; i++) {
+        const px = x + 6 + ((i * 73 + r * 19) % (bw - 12));
+        const py = y + 6 + ((i * 37 + col * 23) % (bh - 12));
+        const dark = i % 3 === 0;
+        cCtx.fillStyle = dark ? "rgba(0,0,0,0.28)" : "rgba(255,250,240,0.06)";
+        cCtx.fillRect(px, py, 2, 2);
+        hCtx.fillStyle = dark ? "rgba(40,40,40,0.5)" : "rgba(240,240,240,0.3)";
+        hCtx.fillRect(px, py, 2, 2);
+      }
+    }
+  }
+
+  const map = new THREE.CanvasTexture(colorC);
+  const roughMap = new THREE.CanvasTexture(roughC);
+  const normalMap = heightCanvasToNormalTexture(heightC, 3.2, 3, 2);
+
+  [map, roughMap].forEach((t) => {
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(3, 2);
+  });
+
+  return new THREE.MeshStandardMaterial({
+    map,
+    normalMap,
+    normalScale: new THREE.Vector2(1.1, 1.1),
+    roughnessMap: roughMap,
+    roughness: 0.85,
+    metalness: 0.08
+  });
+}
+
+function buildChainmailMaterial() {
+  const size = 256;
+  const c = document.createElement("canvas");
+  const h = document.createElement("canvas");
+  c.width = h.width = size;
+  c.height = h.height = size;
+  const ctx = c.getContext("2d");
+  const hCtx = h.getContext("2d");
+
+  ctx.fillStyle = "#2b3036";
+  ctx.fillRect(0, 0, size, size);
+  hCtx.fillStyle = "#202020";
+  hCtx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = "#8c96a3";
+  ctx.lineWidth = 2;
+  hCtx.strokeStyle = "#e8e8e8";
+  hCtx.lineWidth = 2.5;
+
+  for (let y = 0; y < size; y += 10) {
+    for (let x = 0; x < size; x += 10) {
+      const ox = x + ((y / 10) % 2) * 5;
+      ctx.beginPath();
+      ctx.arc(ox, y, 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      hCtx.beginPath();
+      hCtx.arc(ox, y, 4.5, 0, Math.PI * 2);
+      hCtx.stroke();
+    }
+  }
+
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(4, 4);
+
+  const normalMap = heightCanvasToNormalTexture(h, 2.8, 4, 4);
+  return new THREE.MeshStandardMaterial({
+    map,
+    normalMap,
+    roughness: 0.34,
+    metalness: 0.86
+  });
+}
+
+function buildLeatherMaterial(hexColor) {
+  const size = 256;
+  const c = document.createElement("canvas");
+  const h = document.createElement("canvas");
+  c.width = h.width = size;
+  c.height = h.height = size;
+  const ctx = c.getContext("2d");
+  const hCtx = h.getContext("2d");
+
+  ctx.fillStyle = hexColor;
+  ctx.fillRect(0, 0, size, size);
+  hCtx.fillStyle = "#808080";
+  hCtx.fillRect(0, 0, size, size);
+
+  // Leather grain & wear scratches
+  for (let i = 0; i < 600; i++) {
+    const x = (i * 53) % size;
+    const y = (i * 97) % size;
+    ctx.fillStyle = i % 2 === 0 ? "rgba(0,0,0,0.16)" : "rgba(255,235,210,0.06)";
+    ctx.fillRect(x, y, 3, 2);
+    hCtx.fillStyle = i % 2 === 0 ? "rgba(40,40,40,0.4)" : "rgba(210,210,210,0.3)";
+    hCtx.fillRect(x, y, 3, 2);
+  }
+
+  // Stitched border
+  ctx.strokeStyle = "#8a7356";
+  ctx.setLineDash([6, 5]);
+  ctx.lineWidth = 2;
+  ctx.strokeRect(10, 10, size - 20, size - 20);
+
+  return new THREE.MeshStandardMaterial({
+    map: new THREE.CanvasTexture(c),
+    normalMap: heightCanvasToNormalTexture(h, 1.8, 1, 1),
+    roughness: 0.68,
+    metalness: 0.12
+  });
+}
+
+const stoneMat = buildStoneMaterialSet();
+const darkStoneMat = stoneMat.clone();
+darkStoneMat.color = new THREE.Color(0x55525c);
+
+const chainmailMat = buildChainmailMaterial();
+const leatherMat = buildLeatherMaterial("#3d2616");
+const cloakMat = buildLeatherMaterial("#4a2e1b");
+cloakMat.roughness = 0.94;
+cloakMat.metalness = 0.02;
+
+const hammeredIronMat = new THREE.MeshStandardMaterial({
+  color: 0x22252b,
+  normalMap: stoneMat.normalMap,
+  normalScale: new THREE.Vector2(0.25, 0.25),
+  roughness: 0.32,
+  metalness: 0.9
+});
+
+const skinMat = new THREE.MeshStandardMaterial({
+  color: 0xb58563,
+  roughness: 0.58,
+  metalness: 0.04
+});
+
+// --- ATMOSPHERIC LIGHTING & VOLUMETRIC WINDOW BEAM ---
+const hemiLight = new THREE.HemisphereLight(0x4d627a, 0x1a1410, 0.55);
+scene.add(hemiLight);
+
+// Cool prairie daylight pouring through the tower window
+const windowLight = new THREE.SpotLight(0xaad0f5, 3.0, 18, Math.PI / 4.2, 0.55, 1.2);
+windowLight.position.set(-4.1, 2.75, -2.55);
+windowLight.target.position.set(-1.3, 0, -0.4);
+windowLight.castShadow = true;
+windowLight.shadow.mapSize.width = 1024;
+windowLight.shadow.mapSize.height = 1024;
+windowLight.shadow.bias = -0.0005;
+scene.add(windowLight);
+scene.add(windowLight.target);
+
+// Subtle volumetric light cone from window
+const sunShaftMat = new THREE.MeshBasicMaterial({
+  color: 0x9ec5eb,
+  transparent: true,
+  opacity: 0.055,
+  depthWrite: false,
+  side: THREE.DoubleSide
+});
+const sunShaft = new THREE.Mesh(new THREE.ConeGeometry(1.4, 4.5, 20, 1, true), sunShaftMat);
+sunShaft.position.set(-2.5, 1.25, -1.2);
+sunShaft.rotation.set(0.45, 0, -0.58);
+scene.add(sunShaft);
+
+// Warm flickering wall torch
+const torchLight = new THREE.PointLight(0xff8a24, 3.2, 14, 1.5);
+torchLight.position.set(3.35, 2.38, -2.05);
+torchLight.castShadow = true;
+torchLight.shadow.mapSize.width = 1024;
+torchLight.shadow.mapSize.height = 1024;
+torchLight.shadow.bias = -0.0005;
+scene.add(torchLight);
+
+// --- 3D DUNGEON ARCHITECTURE ---
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(18, 12), stoneMat);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(18, 12), darkStoneMat);
+ceiling.rotation.x = Math.PI / 2;
+ceiling.position.y = 3.65;
+scene.add(ceiling);
+
+// Heavy Timber Ceiling Beams
+for (const bz of [-1.8, 0.2, 2.0]) {
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(12, 0.24, 0.28), leatherMat);
+  beam.position.set(0, 3.52, bz);
+  beam.castShadow = true;
+  scene.add(beam);
+}
+
+// Back Corridor Wall (With recessed window & facing cell opening)
+const leftWall = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.65, 0.55), stoneMat);
+leftWall.position.set(-3.6, 1.825, -2.6);
+leftWall.receiveShadow = true;
+scene.add(leftWall);
+
+const rightWall = new THREE.Mesh(new THREE.BoxGeometry(5.6, 3.65, 0.55), stoneMat);
+rightWall.position.set(4.1, 1.825, -2.6);
+rightWall.receiveShadow = true;
+scene.add(rightWall);
+
+const topHeader = new THREE.Mesh(new THREE.BoxGeometry(2.65, 1.05, 0.55), stoneMat);
+topHeader.position.set(0, 3.125, -2.6);
+topHeader.receiveShadow = true;
+scene.add(topHeader);
+
+// Tower Window & Rolling Prairie Vista
+const windowSill = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.14, 0.72), darkStoneMat);
+windowSill.position.set(-3.4, 1.38, -2.55);
+scene.add(windowSill);
+
+const prairieCanvas = document.createElement("canvas");
+prairieCanvas.width = 512;
+prairieCanvas.height = 512;
+const pCtx = prairieCanvas.getContext("2d");
+const skyG = pCtx.createLinearGradient(0, 0, 0, 310);
+skyG.addColorStop(0, "#4f7ba3");
+skyG.addColorStop(0.65, "#9ec0d9");
+skyG.addColorStop(1, "#dce6eb");
+pCtx.fillStyle = skyG;
+pCtx.fillRect(0, 0, 512, 310);
+
+// Soft prairie clouds
+pCtx.fillStyle = "rgba(255, 255, 255, 0.35)";
+pCtx.beginPath();
+pCtx.ellipse(160, 110, 95, 22, 0, 0, Math.PI * 2);
+pCtx.ellipse(360, 145, 115, 26, 0, 0, Math.PI * 2);
+pCtx.fill();
+
+// Rolling prairie hills
+pCtx.fillStyle = "#56783c";
+pCtx.fillRect(0, 295, 512, 217);
+pCtx.fillStyle = "#415e2b";
+pCtx.beginPath();
+pCtx.ellipse(140, 315, 220, 36, 0, 0, Math.PI * 2);
+pCtx.fill();
+pCtx.fillStyle = "#344d21";
+pCtx.beginPath();
+pCtx.ellipse(390, 345, 240, 42, 0, 0, Math.PI * 2);
+pCtx.fill();
+
+const prairieBackdrop = new THREE.Mesh(
+  new THREE.PlaneGeometry(1.22, 1.42),
+  new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(prairieCanvas) })
+);
+prairieBackdrop.position.set(-3.4, 2.12, -2.26);
+scene.add(prairieBackdrop);
+
+for (const wx of [-3.72, -3.4, -3.08]) {
+  const wBar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.45, 12), hammeredIronMat);
+  wBar.position.set(wx, 2.12, -2.22);
+  scene.add(wBar);
+}
+
+// 3D Wall Torch & Layered Flame
+const torchSconce = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.03, 0.48, 10), hammeredIronMat);
+torchSconce.position.set(3.35, 2.04, -2.28);
+torchSconce.rotation.x = 0.28;
+scene.add(torchSconce);
+
+const flameOuter = new THREE.Mesh(
+  new THREE.ConeGeometry(0.1, 0.3, 14),
+  new THREE.MeshBasicMaterial({ color: 0xff7714, transparent: true, opacity: 0.85 })
+);
+flameOuter.position.set(3.35, 2.38, -2.2);
+scene.add(flameOuter);
+
+const flameCore = new THREE.Mesh(
+  new THREE.ConeGeometry(0.05, 0.18, 12),
+  new THREE.MeshBasicMaterial({ color: 0xfff3b8 })
+);
+flameCore.position.set(3.35, 2.34, -2.2);
+scene.add(flameCore);
+
+// --- FLOATING DUST MOTES IN LIGHT ---
+const dustCount = 90;
+const dustGeo = new THREE.BufferGeometry();
+const dustPositions = new Float32Array(dustCount * 3);
+for (let i = 0; i < dustCount; i++) {
+  dustPositions[i * 3] = (Math.random() - 0.5) * 8;
+  dustPositions[i * 3 + 1] = 0.3 + Math.random() * 2.8;
+  dustPositions[i * 3 + 2] = -2.0 + Math.random() * 3.8;
+}
+dustGeo.setAttribute("position", new THREE.BufferAttribute(dustPositions, 3));
+const dustMat = new THREE.PointsMaterial({
+  color: 0xffe4b8,
+  size: 0.024,
+  transparent: true,
+  opacity: 0.45
+});
+const dustParticles = new THREE.Points(dustGeo, dustMat);
+scene.add(dustParticles);
+
+// --- FACING CELL ACROSS CORRIDOR & CLOAKED PRISONER ---
+const facingCellBack = new THREE.Mesh(new THREE.BoxGeometry(2.65, 2.65, 0.25), darkStoneMat);
+facingCellBack.position.set(0, 1.325, -4.35);
+facingCellBack.receiveShadow = true;
+scene.add(facingCellBack);
+
+const facingCellLeft = new THREE.Mesh(new THREE.BoxGeometry(0.25, 2.65, 1.85), darkStoneMat);
+facingCellLeft.position.set(-1.32, 1.325, -3.45);
+scene.add(facingCellLeft);
+
+const facingCellRight = new THREE.Mesh(new THREE.BoxGeometry(0.25, 2.65, 1.85), darkStoneMat);
+facingCellRight.position.set(1.32, 1.325, -3.45);
+scene.add(facingCellRight);
+
+// Prisoner in Brown Cloak & Hood Facing Forward
+const neighborGroup = new THREE.Group();
+const cloakBody = new THREE.Mesh(new THREE.ConeGeometry(0.46, 1.48, 24), cloakMat);
+cloakBody.position.y = 0.74;
+cloakBody.castShadow = true;
+neighborGroup.add(cloakBody);
+
+// Draped cloak shoulders
+const shoulders = new THREE.Mesh(new THREE.SphereGeometry(0.36, 18, 12), cloakMat);
+shoulders.scale.set(1.2, 0.65, 0.85);
+shoulders.position.set(0, 1.34, 0);
+neighborGroup.add(shoulders);
+
+// Deep Hood + Darkened Shadow Void inside Hood (Hiding Face)
+const hoodOuter = new THREE.Mesh(new THREE.SphereGeometry(0.25, 20, 20), cloakMat);
+hoodOuter.position.set(0, 1.56, 0.02);
+neighborGroup.add(hoodOuter);
+
+const faceShadowVoid = new THREE.Mesh(
+  new THREE.SphereGeometry(0.175, 16, 16),
+  new THREE.MeshBasicMaterial({ color: 0x030202 })
+);
+faceShadowVoid.position.set(0, 1.53, 0.13);
+neighborGroup.add(faceShadowVoid);
+
+neighborGroup.position.set(0, 0, -3.48);
+scene.add(neighborGroup);
+
+// Facing Cell Iron Bars + Horizontal Riveted Crossbar
+for (let bx = -1.05; bx <= 1.05; bx += 0.35) {
+  const fBar = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 2.6, 16), hammeredIronMat);
+  fBar.position.set(bx, 1.3, -2.55);
+  fBar.castShadow = true;
+  scene.add(fBar);
+}
+const facingCross = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.07, 0.07), hammeredIronMat);
+facingCross.position.set(0, 1.35, -2.55);
+scene.add(facingCross);
+
+// --- YOUR FOREGROUND CELL BARS ---
+const playerBarsGroup = new THREE.Group();
+for (const px of [-1.45, -0.72, 0, 0.72, 1.45]) {
+  const pBar = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 3.65, 20), hammeredIronMat);
+  pBar.position.set(px, 1.825, 1.25);
+  pBar.castShadow = true;
+  playerBarsGroup.add(pBar);
+
+  // Rivet collar where vertical bar meets crossbar
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.064, 0.12, 16), hammeredIronMat);
+  collar.position.set(px, 2.45, 1.25);
+  playerBarsGroup.add(collar);
+}
+const crossBar = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.095, 0.095), hammeredIronMat);
+crossBar.position.set(0, 2.45, 1.25);
+playerBarsGroup.add(crossBar);
+scene.add(playerBarsGroup);
+
+// --- ARTICULATED 3D GUARD MODEL (Partial Armor) ---
+function createGuardModel() {
+  const group = new THREE.Group();
+
+  // Chainmail Hauberk
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.27, 0.76, 18), chainmailMat);
+  torso.scale.set(1.15, 1, 0.78);
+  torso.position.y = 1.18;
+  torso.castShadow = true;
+  group.add(torso);
+
+  // Stitched Leather Jerkin & Belt (Not full plate battle armor)
+  const jerkin = new THREE.Mesh(new THREE.CylinderGeometry(0.255, 0.28, 0.64, 18), leatherMat);
+  jerkin.scale.set(1.15, 1, 0.82);
+  jerkin.position.y = 1.21;
+  jerkin.castShadow = true;
+  group.add(jerkin);
+
+  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.285, 0.285, 0.08, 18), hammeredIronMat);
+  belt.scale.set(1.15, 1, 0.84);
+  belt.position.y = 0.94;
+  group.add(belt);
+
+  // Head Pivot (tilts down toward facing cell when insulting prisoner)
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 1.62, 0);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 0.14, 12), skinMat);
+  neck.position.y = 0.04;
+  headPivot.add(neck);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.165, 22, 22), skinMat);
+  head.scale.set(0.92, 1.08, 0.98);
+  head.position.y = 0.18;
+  head.castShadow = true;
+  headPivot.add(head);
+
+  // Simple Iron Skullcap with Rim (No full battle helm)
+  const skullcap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.175, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.52),
+    hammeredIronMat
+  );
+  skullcap.scale.set(0.94, 1.05, 1.0);
+  skullcap.position.y = 0.19;
+  headPivot.add(skullcap);
+
+  const capRim = new THREE.Mesh(new THREE.TorusGeometry(0.172, 0.015, 10, 24), hammeredIronMat);
+  capRim.rotation.x = Math.PI / 2;
+  capRim.position.y = 0.19;
+  headPivot.add(capRim);
+
+  group.add(headPivot);
+
+  // Arms with Leather Bracers
+  const leftArmPivot = new THREE.Group();
+  leftArmPivot.position.set(-0.34, 1.48, 0);
+  const leftUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.068, 0.34, 14), chainmailMat);
+  leftUpper.position.y = -0.17;
+  leftUpper.castShadow = true;
+  const leftBracer = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.3, 14), leatherMat);
+  leftBracer.position.y = -0.47;
+  leftArmPivot.add(leftUpper, leftBracer);
+  group.add(leftArmPivot);
+
+  const rightArmPivot = new THREE.Group();
+  rightArmPivot.position.set(0.34, 1.48, 0);
+  const rightUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.068, 0.34, 14), chainmailMat);
+  rightUpper.position.y = -0.17;
+  rightUpper.castShadow = true;
+  const rightBracer = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.3, 14), leatherMat);
+  rightBracer.position.y = -0.47;
+  rightArmPivot.add(rightUpper, rightBracer);
+  group.add(rightArmPivot);
+
+  // Legs & Boots
+  const leftLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.078, 0.82, 14), leatherMat);
+  leftLeg.position.set(-0.14, 0.41, 0);
+  leftLeg.castShadow = true;
+  group.add(leftLeg);
+
+  const rightLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.078, 0.82, 14), leatherMat);
+  rightLeg.position.set(0.14, 0.41, 0);
+  rightLeg.castShadow = true;
+  group.add(rightLeg);
+
+  // Raycast Collider
+  const hitMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.9, 2.05, 0.9),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  hitMesh.position.y = 1.02;
+  group.add(hitMesh);
+
+  return { group, headPivot, leftArmPivot, rightArmPivot, leftLeg, rightLeg, hitMesh };
+}
+
+const guardAModel = createGuardModel();
+scene.add(guardAModel.group);
+
+const guardBModel = createGuardModel();
+scene.add(guardBModel.group);
+
+// --- VISIBLE 3D FIRST-PERSON ARMS & ARTICULATED HANDS ---
+const handsGroup = new THREE.Group();
+const sleeveMat = buildLeatherMaterial("#362f29");
+sleeveMat.roughness = 0.95;
+
+function createFirstPersonHand(isLeft) {
+  const armRoot = new THREE.Group();
+
+  // Forearm with muscle taper
+  const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.068, 0.68, 16), skinMat);
+  forearm.rotation.x = Math.PI / 2.15;
+  forearm.position.set(0, -0.05, 0.34);
+  forearm.castShadow = true;
+  armRoot.add(forearm);
+
+  // Tattered Prisoner Sleeve
+  const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.084, 0.38, 16), sleeveMat);
+  sleeve.rotation.x = Math.PI / 2.15;
+  sleeve.position.set(0, -0.08, 0.5);
+  armRoot.add(sleeve);
+
+  // Wrist & Palm
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.042, 0.125), skinMat);
+  palm.castShadow = true;
+  armRoot.add(palm);
+
+  // Thumb
+  const thumb = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.015, 0.075, 10), skinMat);
+  thumb.position.set(isLeft ? 0.062 : -0.062, -0.01, -0.03);
+  thumb.rotation.set(0.6, 0, isLeft ? -0.55 : 0.55);
+  armRoot.add(thumb);
+
+  // 4 Articulated Fingers with Knuckle Pivots
+  const fingerPivots = [];
+  for (let i = -1.5; i <= 1.5; i += 1) {
+    const knuckle = new THREE.Group();
+    knuckle.position.set(i * 0.025, 0.005, -0.062);
+
+    const fingerSeg = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.085, 10), skinMat);
+    fingerSeg.rotation.x = Math.PI / 2;
+    fingerSeg.position.z = -0.042;
+    fingerSeg.castShadow = true;
+    knuckle.add(fingerSeg);
+
+    armRoot.add(knuckle);
+    fingerPivots.push(knuckle);
+  }
+
+  armRoot.position.set(isLeft ? -0.32 : 0.32, 1.25, 1.55);
+  return { armRoot, fingerPivots };
+}
+
+const leftHand = createFirstPersonHand(true);
+const rightHand = createFirstPersonHand(false);
+handsGroup.add(leftHand.armRoot);
+handsGroup.add(rightHand.armRoot);
+scene.add(handsGroup);
+
+// --- GAMEPLAY STATE ---
+let gameState = "PLAYING";
 let totalTime = 0;
-let gameState = "PLAYING"; // PLAYING, CAUGHT, WON
-let stateMessage = "";
+let lastTime = performance.now();
+let cameraShake = 0;
 
-// Mouse tracking for visible first-person hands
-let mouseX = canvas.width / 2;
-let mouseY = canvas.height - 90;
-
-// Corridor position: -1.0 (left end) to +1.0 (right end)
-let guardA = {
-  pos: -0.85,
-  dir: 1,
-  walksCompleted: 0,
-  present: true,
-  awayTimer: 0
-};
-
+let guardA = { pos: -3.2, dir: 1, walks: 0, present: true, awayTimer: 0 };
 let guardB = {
-  pos: 0.85,
+  pos: 3.2,
   dir: -1,
-  walksCompleted: 0,
+  walks: 0,
   isDistracted: false,
   insultTimer: 0,
-  currentInsult: "",
-  stumbled: false,       // True once grabbed: guard drops to knees on the floor
-  pullProgress: 0,       // 0.0 (across corridor) -> 1.0 (pulled into your cell bars)
-  lateralOffset: 0,
+  stumbled: false,
+  pullProgress: 0,
   knockedOut: false
 };
 
 let isGrabbing = false;
 let grabStartY = 0;
-let guardHitbox = { x: 0, y: 0, w: 0, h: 0 };
+let normMouseX = 0;
+let normMouseY = 0;
+
+const raycaster = new THREE.Raycaster();
+const mouseNDC = new THREE.Vector2();
 
 function resetGame() {
   gameState = "PLAYING";
-  stateMessage = "";
   isGrabbing = false;
+  cameraShake = 0;
+  speechBubble.classList.add("hidden");
+  timerBadge.classList.add("hidden");
+  endOverlay.classList.add("hidden");
 
-  guardA = {
-    pos: -0.85,
-    dir: 1,
-    walksCompleted: 0,
-    present: true,
-    awayTimer: 0
-  };
+  guardA = { pos: -3.2, dir: 1, walks: 0, present: true, awayTimer: 0 };
+  guardAModel.group.visible = true;
 
   guardB = {
-    pos: 0.85,
+    pos: 3.2,
     dir: -1,
-    walksCompleted: 0,
+    walks: 0,
     isDistracted: false,
     insultTimer: 0,
-    currentInsult: "",
     stumbled: false,
     pullProgress: 0,
-    lateralOffset: 0,
     knockedOut: false
   };
 
-  statusText.textContent = "Watch the guards patrol across the stone corridor...";
+  guardBModel.group.rotation.set(0, 0, 0);
+  guardBModel.group.position.set(3.2, 0, -0.85);
+  guardBModel.headPivot.rotation.set(0, 0, 0);
+
+  statusText.textContent = "Observe the guards patrolling the stone corridor...";
 }
 
 resetBtn.addEventListener("click", resetGame);
 
-// --- INPUT HANDLING ---
-canvas.addEventListener("mousemove", (e) => {
-  const rect = canvas.getBoundingClientRect();
-  mouseX = e.clientX - rect.left;
-  mouseY = e.clientY - rect.top;
+// --- MOUSE & RAYCAST INTERACTION ---
+container.addEventListener("mousemove", (e) => {
+  const rect = container.getBoundingClientRect();
+  normMouseX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  normMouseY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
   if (!isGrabbing || gameState !== "PLAYING") return;
 
-  // Pulling mouse downward pulls the stumbled guard forward toward your cell bars
-  const pullDelta = Math.max(0, mouseY - grabStartY);
-  guardB.pullProgress = Math.min(1, pullDelta / 150);
-  guardB.lateralOffset = (mouseX - canvas.width / 2) * 0.25;
+  // Pulling mouse downward pulls the stumbled 3D guard forward into your cell bars
+  const pullDelta = Math.max(0, grabStartY - normMouseY);
+  guardB.pullProgress = Math.min(1, pullDelta / 0.65);
 
   if (guardB.pullProgress >= 1) {
     isGrabbing = false;
     guardB.knockedOut = true;
+    cameraShake = 0.08; // Heavy impact shake as guard slams into the iron bars
     gameState = "WON";
-    stateMessage = "GUARD KNOCKED OUT! You pulled him into the bars and grabbed his keys.";
-    statusText.textContent = "Success! Click Restart to play again.";
+    speechBubble.classList.add("hidden");
+    endTitle.textContent = "GUARD KNOCKED OUT";
+    endTitle.style.color = "#87cc74";
+    endDesc.textContent = "You slammed him into the iron bars and took his cell keys.";
+    endOverlay.classList.remove("hidden");
+    statusText.textContent = "Success! Click Restart to test again.";
   }
 });
 
-canvas.addEventListener("mousedown", (e) => {
+container.addEventListener("mousedown", (e) => {
   if (e.button !== 0 || gameState !== "PLAYING") return;
 
-  const rect = canvas.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const my = e.clientY - rect.top;
+  const rect = container.getBoundingClientRect();
+  mouseNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  mouseNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
-  const hit =
-    mx >= guardHitbox.x &&
-    mx <= guardHitbox.x + guardHitbox.w &&
-    my >= guardHitbox.y &&
-    my <= guardHitbox.y + guardHitbox.h;
+  raycaster.setFromCamera(mouseNDC, camera);
+  const targets = guardA.present
+    ? [guardAModel.hitMesh, guardBModel.hitMesh]
+    : [guardBModel.hitMesh];
+  const intersects = raycaster.intersectObjects(targets);
 
-  if (hit) {
-    if (!guardA.present && guardB.isDistracted) {
-      isGrabbing = true;
-      guardB.stumbled = true; // Guard stumbles to the stone floor
-      grabStartY = my;
-      statusText.textContent = "HE STUMBLED! Keep holding and pull your hands DOWN toward your cell bars!";
-    } else {
-      triggerCaught("You reached through the bars while a guard was alert!");
-    }
-  }
-});
+  if (intersects.length > 0) {
+    const clickedGuardB = intersects[0].object === guardBModel.hitMesh;
 
-window.addEventListener("mouseup", () => {
-  if (isGrabbing && gameState === "PLAYING") {
-    isGrabbing = false;
-    triggerCaught("You let go before pulling him into the bars!");
-  }
-});
+    if (clickedGuardB
 
-function triggerCaught(reason) {
-  gameState = "CAUGHT";
-  stateMessage = "CAUGHT! " + reason;
-  statusText.textContent = "Failed. Click Restart to try again.";
-}
 
-// --- UPDATE LOOP ---
-function update(dt) {
-  totalTime += dt;
-  if (gameState !== "PLAYING") return;
-
-  const walkSpeed = 1.7 / WALK_DURATION; // Traverses -0.85 to +0.85 in 7 seconds
-
-  // 1. Update Guard A
-  if (guardA.present) {
-    guardA.pos += guardA.dir * walkSpeed * dt;
-
-    if (guardA.pos >= 0.85) {
-      guardA.pos = 0.85;
-      guardA.dir = -1;
-      guardA.walksCompleted++;
-    } else if (guardA.pos <= -0.85) {
-      guardA.pos = -0.85;
-      guardA.dir = 1;
-      guardA.walksCompleted++;
-    }
-
-    if (guardA.walksCompleted >= 2) {
-      guardA.present = false;
-      guardA.awayTimer = GUARD_A_ABSENCE;
-      statusText.textContent = "One guard left the hall for 90s. Wait for the other guard's distraction...";
-    }
-  } else {
-    guardA.awayTimer -= dt;
-    if (guardA.awayTimer <= 0) {
-      guardA.present = true;
-      guardA.walksCompleted = 0;
-      guardA.pos = -0.85;
-      guardA.dir = 1;
-      statusText.textContent = "The second guard has returned!";
-    }
-  }
-
-  // 2. Update Guard B
-  if (isGrabbing || guardB.stumbled) return;
-
-  if (guardB.isDistracted) {
-    guardB.insultTimer -= dt;
-    if (guardB.insultTimer <= 0) {
-      guardB.isDistracted = false;
-      guardB.walksCompleted = 0;
-      statusText.textContent = "He resumed his patrol—stay still!";
-    }
-    return;
-  }
-
-  guardB.pos += guardB.dir * walkSpeed * dt;
-
-  // Check if crossing center (directly in front of the facing cell) after 2 walks
-  if (guardB.walksCompleted >= 2 && Math.abs(guardB.pos) < 0.04) {
-    guardB.pos = 0;
-    guardB.isDistracted = true;
-    guardB.insultTimer = INSULT_DURATION;
-    guardB.currentInsult = INSULTS[Math.floor(Math.random() * INSULTS.length)];
-    if (!guardA.present) {
-      statusText.textContent = "NOW! Grab him with your hands (Left-Click & Hold), then pull DOWN!";
-    }
-    return;
-  }
-
-  if (guardB.pos >= 0.85) {
-    guardB.pos = 0.85;
-    guardB.dir = -1;
-    guardB.walksCompleted++;
-  } else if (guardB.pos <= -0.85) {
-    guardB.pos = -0.85;
-    guardB.dir = 1;
-    guardB.walksCompleted++;
-  }
-}
-
-// --- REALISTIC 2.5D RENDERING ---
-function drawStoneBlocks(x, y, w, h, rows, cols, baseShade) {
-  const blockW = w / cols;
-  const blockH = h / rows;
-
-  for (let r = 0; r < rows; r++) {
-    const offset = (r % 2) * (blockW * 0.5);
-    for (let c = -1; c <= cols; c++) {
-      const bx = x + c * blockW + offset;
-      const by = y + r * blockH;
-
-      // Deterministic weathering variation
-      const hash = Math.sin(r * 17.3 + c * 31.7) * 10;
-      const shade = Math.max(15, Math.min(75, baseShade + hash));
-
-      ctx.fillStyle = `rgb(${shade + 4}, ${shade + 2}, ${shade + 7})`;
-      ctx.fillRect(bx + 1, by + 1, blockW - 2, blockH - 2);
-
-      // Subtle top-edge highlight & bottom shadow for 3D stone bevel
-      ctx.fillStyle = "rgba(255, 245, 230, 0.04)";
-      ctx.fillRect(bx + 2, by + 2, blockW - 4, 2);
-      ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
-      ctx.fillRect(bx + 1, by + blockH - 3, blockW - 2, 2);
-    }
-  }
-}
-
-function drawEnvironment() {
-  const W = canvas.width;
-  const H = canvas.height;
-
-  // 1. Stone Ceiling with perspective beams
-  const ceilingGrad = ctx.createLinearGradient(0, 0, 0, 125);
-  ceilingGrad.addColorStop(0, "#0d0c10");
-  ceilingGrad.addColorStop(1, "#1e1b22");
-  ctx.fillStyle = ceilingGrad;
-  ctx.fillRect(0, 0, W, 125);
-
-  // 2. Back Corridor Wall (Facing You)
-  drawStoneBlocks(0, 115, W, 315, 7, 14, 38);
-
-  // 3. Stone Flagstone Floor (Perspective Corridor)
-  const floorGrad = ctx.createLinearGradient(0, 425, 0, H);
-  floorGrad.addColorStop(0, "#1c1920");
-  floorGrad.addColorStop(0.5, "#2b2730");
-  floorGrad.addColorStop(1, "#141217");
-  ctx.fillStyle = floorGrad;
-  ctx.fillRect(0, 425, W, H - 425);
-
-  // Perspective floor flagstone joints
-  ctx.strokeStyle = "rgba(8, 7, 10, 0.65)";
-  ctx.lineWidth = 2;
-  for (let i = -6; i <= 6; i++) {
-    ctx.beginPath();
-    ctx.moveTo(W / 2 + i * 75, 425);
-    ctx.lineTo(W / 2 + i * 145, H);
-    ctx.stroke();
-  }
-  for (const fy of [450, 485, 530]) {
-    ctx.beginPath();
-    ctx.moveTo(0, fy);
-    ctx.lineTo(W, fy);
-    ctx.stroke();
-  }
-
-  // 4. Tower Window on Left Back Wall showing the Prairie
-  const winX = 105, winY = 165, winW = 115, winH = 140;
-  // Deep stone window sill recess
-  ctx.fillStyle = "#16141a";
-  ctx.fillRect(winX - 10, winY - 10, winW + 20, winH + 20);
-
-  // Prairie & Sky inside window
-  const skyGrad = ctx.createLinearGradient(0, winY, 0, winY + winH * 0.65);
-  skyGrad.addColorStop(0, "#5c85a6");
-  skyGrad.addColorStop(1, "#a7c4d6");
-  ctx.fillStyle = skyGrad;
-  ctx.fillRect(winX, winY, winW, winH * 0.65);
-
-  // Distant prairie hills & grass
-  ctx.fillStyle = "#4d6b38";
-  ctx.fillRect(winX, winY + winH * 0.62, winW, winH * 0.38);
-  ctx.fillStyle = "#3b542a";
-  ctx.beginPath();
-  ctx.ellipse(winX + 35, winY + winH * 0.66, 55, 12, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Window Iron Bars
-  ctx.fillStyle = "#141317";
-  ctx.fillRect(winX + winW * 0.33, winY, 5, winH);
-  ctx.fillRect(winX + winW * 0.66, winY, 5, winH);
-  ctx.fillRect(winX, winY + winH * 0.5, winW, 5);
-
-  // 5. Flickering Wall Torch on Right Back Wall
-  drawTorch(845, 225);
-
-  // 6. Warm Torchlight Glow Overlay across Corridor
-  const flicker = Math.sin(totalTime * 11) * 0.03 + Math.cos(totalTime * 17) * 0.02;
-  const torchLight = ctx.createRadialGradient(845, 210, 20, 720, 270, 520);
-  torchLight.addColorStop(0, `rgba(255, 165, 65, ${0.32 + flicker})`);
-  torchLight.addColorStop(0.5, `rgba(210, 110, 35, ${0.12 + flicker * 0.5})`);
-  torchLight.addColorStop(1, "rgba(10, 8, 12, 0.55)");
-  ctx.fillStyle = torchLight;
-  ctx.fillRect(0, 0, W, H);
-}
-
-function drawTorch(tx, ty) {
-  // Iron wall bracket
-  ctx.fillStyle = "#1c1a1f";
-  ctx.fillRect(tx - 4, ty, 8, 36);
-  ctx.fillRect(tx - 10, ty + 8, 20, 5);
-
-  // Animated flame
-  const sway = Math.sin(totalTime * 14) * 3;
-  const flameGrad = ctx.createRadialGradient(tx + sway, ty - 12, 2, tx, ty - 8, 24);
-  flameGrad.addColorStop(0, "#fff7cc");
-  flameGrad.addColorStop(0.4, "#ff9d2e");
-  flameGrad.addColorStop(1, "rgba(255, 60, 0, 0)");
-
-  ctx.fillStyle = flameGrad;
-  ctx.beginPath();
-  ctx.moveTo(tx - 9, ty);
-  ctx.quadraticCurveTo(tx - 12, ty - 18, tx + sway, ty - 34);
-  ctx.quadraticCurveTo(tx + 12, ty - 18, tx + 9, ty);
-  ctx.closePath();
-  ctx.fill();
-}
-
-function drawFacingPrisonerCell() {
-  // Directly across the hallway facing the player
-  const cellX = 395;
-  const cellY = 145;
-  const cellW = 234;
-  const cellH = 280;
-
-  // Dark stone archway frame
-  ctx.fillStyle = "#19171c";
-  ctx.fillRect(cellX - 14, cellY - 14, cellW + 28, cellH + 14);
-
-  // Pitch-dark cell interior with subtle depth gradient
-  const cellGrad = ctx.createRadialGradient(
-    cellX + cellW / 2,
-    cellY + cellH * 0.55,
-    15,
-    cellX + cellW / 2,
-    cellY + cellH * 0.55,
-    150
-  );
-  cellGrad.addColorStop(0, "#1d1918");
-  cellGrad.addColorStop(1, "#080709");
-  ctx.fillStyle = cellGrad;
-  ctx.fillRect(cellX, cellY, cellW, cellH);
-
-  // --- Prisoner in Brown Cloak & Hood Facing Forward ---
-  const px = cellX + cellW / 2;
-  const py = cellY + 165;
-
-  // Heavy draped brown cloak
-  const cloakGrad = ctx.createLinearGradient(px - 55, py, px + 55, py + 115);
-  cloakGrad.addColorStop(0, "#3b2618");
-  cloakGrad.addColorStop(0.5, "#593b26");
-  cloakGrad.addColorStop(1, "#2b1b11");
-  ctx.fillStyle = cloakGrad;
-
-  ctx.beginPath();
-  ctx.moveTo(px - 52, cellY + cellH);
-  ctx.lineTo(px - 38, py + 12);
-  ctx.quadraticCurveTo(px, py - 5, px + 38, py + 12);
-  ctx.lineTo(px + 52, cellY + cellH);
-  ctx.closePath();
-  ctx.fill();
-
-  // Cloak folds
-  ctx.strokeStyle = "#24160d";
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(px - 16, py + 22);
-  ctx.lineTo(px - 24, cellY + cellH);
-  ctx.moveTo(px + 14, py + 22);
-  ctx.lineTo(px + 20, cellY + cellH);
-  ctx.stroke();
-
-  // Deep Brown Hood
-  ctx.fillStyle = "#472e1d";
-  ctx.beginPath();
-  ctx.arc(px, py - 14, 30, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Complete Shadow Inside Hood (Hiding Face)
-  ctx.fillStyle = "#090706";
-  ctx.beginPath();
-  ctx.ellipse(px, py - 10, 17, 21, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Iron Bars of the Facing Cell
-  for (let bx = cellX + 22; bx <= cellX + cellW - 20; bx += 38) {
-    const barGrad = ctx.createLinearGradient(bx - 4, 0, bx + 4, 0);
-    barGrad.addColorStop(0, "#121114");
-    barGrad.addColorStop(0.5, "#3a3842");
-    barGrad.addColorStop(1, "#0d0c0f");
-    ctx.fillStyle = barGrad;
-    ctx.fillRect(bx - 4, cellY, 8, cellH);
-  }
-  // Horizontal lock bar
-  ctx.fillStyle = "#17161a";
-  ctx.fillRect(cellX, cellY + 135, cellW, 10);
-}
-
-function drawGuard(guard, isTargetGuard) {
-  if (isTargetGuard && guard.knockedOut) {
-    // Knocked out right against the base of your cell bars
-    ctx.fillStyle = "rgba(0,0,0,0.6)";
-    ctx.beginPath();
-    ctx.ellipse(512, 520, 125, 32, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = "#4f5661";
-    ctx.fillRect(415, 470, 190, 58);
-    ctx.fillStyle = "#3d2b1f";
-    ctx.fillRect(435, 475, 110, 48);
-    ctx.fillStyle = "#b58b6b";
-    ctx.beginPath();
-    ctx.arc(405, 498, 24, 0, Math.PI * 2);
-    ctx.fill();
-    return;
-  }
-
-  // Base X along the corridor
-  let gx = canvas.width / 2 + guard.pos * 410;
-  // Base Y: normal patrol at 445, pulled closer (downward) as player drags stumbled guard
-  let gy = 445;
-  let scale = 1.0;
-
-  if (isTargetGuard && guard.stumbled) {
-    gx += guard.lateralOffset;
-    gy = 465 + guard.pullProgress * 85;
-    scale = 1.05 + guard.pullProgress * 0.35;
-  }
-
-  // Ground contact shadow
-  ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
-  ctx.beginPath();
-  ctx.ellipse(gx, gy + 4, 42 * scale, 12 * scale, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const walkBob =
-    guard.isDistracted || guard.stumbled ? 0 : Math.abs(Math.sin(totalTime * 7)) * 5;
-
-  if (isTargetGuard && guard.stumbled) {
-    // --- STUMBLED ON HANDS & KNEES ON THE STONE FLOOR ---
-    const bodyW = 92 * scale;
-    const bodyH = 95 * scale;
-    const drawX = gx - bodyW / 2;
-    const drawY = gy - bodyH;
-
-    guardHitbox = { x: drawX - 20, y: drawY - 25, w: bodyW + 40, h: bodyH + 35 };
-
-    // Kneeling legs
-    ctx.fillStyle = "#2b211b";
-    ctx.fillRect(drawX + 12 * scale, drawY + 55 * scale, 68 * scale, 40 * scale);
-
-    // Hunched chainmail & leather torso
-    ctx.fillStyle = "#5c636e";
-    ctx.fillRect(drawX + 8 * scale, drawY + 18 * scale, 76 * scale, 52 * scale);
-    ctx.fillStyle = "#4a3323";
-    ctx.fillRect(drawX + 16 * scale, drawY + 22 * scale, 60 * scale, 44 * scale);
-
-    // Guard's head lowered in shock
-    ctx.fillStyle = "#c49674";
-    ctx.beginPath();
-    ctx.arc(gx, drawY + 16 * scale, 22 * scale, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Iron skullcap
-    ctx.fillStyle = "#484d54";
-    ctx.beginPath();
-    ctx.arc(gx, drawY + 12 * scale, 23 * scale, Math.PI, Math.PI * 2);
-    ctx.fill();
-    return;
-  }
-
-  // --- STANDING / WALKING GUARD (PARTIAL ARMOR) ---
-  const bodyW = 68 * scale;
-  const bodyH = 165 * scale;
-  const headR = 22 * scale;
-  const drawX = gx - bodyW / 2;
-  const drawY = gy - bodyH - walkBob;
-
-  if (isTargetGuard) {
-    guardHitbox = {
-      x: drawX - 20,
-      y: drawY - headR * 2 - 15,
-      w: bodyW + 40,
-      h: bodyH + headR * 2 + 25
-    };
-  }
-
-  // Legs & Boots
-  const stride = guard.isDistracted ? 0 : Math.sin(totalTime * 7) * 10;
-  ctx.fillStyle = "#2b211b";
-  ctx.fillRect(gx - 22 + stride * 0.5, drawY + bodyH * 0.55, 18, bodyH * 0.45);
-  ctx.fillRect(gx + 4 - stride * 0.5, drawY + bodyH * 0.55, 18, bodyH * 0.45);
-
-  // Chainmail Shirt (Partial Armor)
-  const mailGrad = ctx.createLinearGradient(drawX, drawY, drawX + bodyW, drawY);
-  mailGrad.addColorStop(0, "#4b5159");
-  mailGrad.addColorStop(0.5, "#78808c");
-  mailGrad.addColorStop(1, "#3f444b");
-  ctx.fillStyle = mailGrad;
-  ctx.fillRect(drawX, drawY, bodyW, bodyH * 0.6);
-
-  // Studded Leather Jerkin over Chainmail
-  ctx.fillStyle = "#4f3624";
-  ctx.fillRect(drawX + 9, drawY + 4, bodyW - 18, bodyH * 0.54);
-  ctx.strokeStyle = "#2b1c12";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(drawX + 9, drawY + 4, bodyW - 18, bodyH * 0.54);
-
-  // Leather Belt & Brass Buckle
-  ctx.fillStyle = "#21160f";
-  ctx.fillRect(drawX + 6, drawY + bodyH * 0.48, bodyW - 12, 10);
-  ctx.fillStyle = "#bfa054";
-  ctx.fillRect(gx - 7, drawY + bodyH * 0.47, 14, 12);
-
-  // Head (Turned away/down toward the facing cell when insulting prisoner)
-  const headY = isTargetGuard && guard.isDistracted ? drawY - headR * 0.6 : drawY - headR;
-  ctx.fillStyle = "#c49674";
-  ctx.beginPath();
-  ctx.arc(gx, headY, headR, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Simple Iron Skullcap (No full battle helmet)
-  ctx.fillStyle = "#4c5159";
-  ctx.beginPath();
-  ctx.arc(gx, headY - 3, headR * 1.04, Math.PI, Math.PI * 2);
-  ctx.fill();
-
-  // Speech Bubble when insulting the facing prisoner
-  if (isTargetGuard && guard.isDistracted) {
-    ctx.fillStyle = "rgba(242, 234, 216, 0.95)";
-    ctx.fillRect(gx - 145, headY - 72, 290, 36);
-    ctx.strokeStyle = "#2b221b";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(gx - 145, headY - 72, 290, 36);
-
-    ctx.fillStyle = "#1c1612";
-    ctx.font = "bold 14px Georgia";
-    ctx.textAlign = "center";
-    ctx.fillText(guard.currentInsult, gx, headY - 49);
-    ctx.textAlign = "left";
-  }
-}
-
-function drawPlayerCellBars() {
-  // Heavy First-Person Iron Bars in the Foreground
-  const bars = [120, 315, 512, 709, 904];
-
-  for (const bx of bars) {
-    // Cast shadow
-    ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
-    ctx.fillRect(bx + 12, 0, 10, canvas.height);
-
-    // Cylindrical metallic bar shading
-    const barGrad = ctx.createLinearGradient(bx - 14, 0, bx + 14, 0);
-    barGrad.addColorStop(0, "#0b0a0d");
-    barGrad.addColorStop(0.35, "#323038");
-    barGrad.addColorStop(0.6, "#1a191f");
-    barGrad.addColorStop(1, "#08070a");
-    ctx.fillStyle = barGrad;
-    ctx.fillRect(bx - 14, 0, 28, canvas.height);
-  }
-
-  // Heavy horizontal iron crossbar
-  const crossGrad = ctx.createLinearGradient(0, 62, 0, 88);
-  crossGrad.addColorStop(0, "#29272e");
-  crossGrad.addColorStop(1, "#0b0a0d");
-  ctx.fillStyle = crossGrad;
-  ctx.fillRect(0, 62, canvas.width, 26);
-}
-
-function drawFirstPersonHands() {
-  // Visible Prisoner Arms & Hands reaching toward cursor / grabbing guard
-  const leftAnchorX = canvas.width * 0.34;
-  const rightAnchorX = canvas.width * 0.66;
-  const anchorY = canvas.height + 20;
-
-  // Target hand positions follow cursor (clamped to realistic reach)
-  const reachX = Math.max(220, Math.min(canvas.width - 220, mouseX));
-  const reachY = Math.max(290, Math.min(canvas.height - 30, mouseY));
-
-  const leftHandX = isGrabbing ? reachX - 36 : reachX - 75;
-  const rightHandX = isGrabbing ? reachX + 36 : reachX + 75;
-  const handY = reachY;
-
-  drawSingleArmAndHand(leftAnchorX, anchorY, leftHandX, handY, true);
-  drawSingleArmAndHand(rightAnchorX, anchorY, rightHandX, handY, false);
-}
-
-function drawSingleArmAndHand(ax, ay, hx, hy, isLeft) {
-  // Forearm (tattered prisoner sleeve + weathered skin)
-  ctx.strokeStyle = "#9e7456";
-  ctx.lineWidth = 26;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(ax, ay);
-  ctx.lineTo(hx, hy + 14);
-  ctx.stroke();
-
-  // Tattered cloth cuff near wrist
-  ctx.strokeStyle = "#3d352e";
-  ctx.lineWidth = 30;
-  ctx.beginPath();
-  ctx.moveTo(ax, ay);
-  ctx.lineTo((ax + hx) * 0.55, (ay + hy) * 0.55 + 10);
-  ctx.stroke();
-
-  // Palm / Back of Hand
-  ctx.fillStyle = "#b38564";
-  ctx.beginPath();
-  ctx.ellipse(hx, hy, 18, 22, isLeft ? 0.2 : -0.2, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Fingers (Curled tightly when grabbing, open when hovering)
-  ctx.fillStyle = "#9c7051";
-  const fingerCurl = isGrabbing ? 8 : 18;
-  for (let f = -1.5; f <= 1.5; f += 1) {
-    ctx.beginPath();
-    ctx.roundRect(hx + f * 7 - 3, hy - fingerCurl, 6, fingerCurl, 3);
-    ctx.fill();
-  }
-}
-
-function drawHUDWarnings() {
-  if (!guardA.present && gameState === "PLAYING") {
-    ctx.fillStyle = "rgba(15, 13, 18, 0.82)";
-    ctx.fillRect(canvas.width - 265, 16, 245, 36);
-    ctx.strokeStyle = "#5c4938";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(canvas.width - 265, 16, 245, 36);
-
-    ctx.fillStyle = "#e6b85c";
-    ctx.font = "bold 15px Georgia";
-    ctx.fillText(`2nd Guard Returns: ${Math.ceil(guardA.awayTimer)}s`, canvas.width - 250, 39);
-  }
-
-  if (gameState !== "PLAYING") {
-    ctx.fillStyle = "rgba(8, 7, 10, 0.82)";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    ctx.fillStyle = gameState === "WON" ? "#88cc76" : "#db5c5c";
-    ctx.font = "bold 26px Georgia";
-    ctx.textAlign = "center";
-    ctx.fillText(stateMessage, canvas.width / 2, canvas.height / 2);
-    ctx.textAlign = "left";
-  }
-}
-
-function gameLoop(timestamp) {
-  const dt = (timestamp - lastTime) / 1000 || 0;
-  lastTime = timestamp;
-
-  update(dt);
-
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  drawEnvironment();
-  drawFacingPrisonerCell();
-
-  if (guardA.present) drawGuard(guardA, false);
-  drawGuard(guardB, true);
-
-  drawPlayerCellBars();
-  drawFirstPersonHands();
-  drawHUDWarnings();
-
-  requestAnimationFrame(gameLoop);
-}
-
-resetGame();
-requestAnimationFrame(gameLoop);
